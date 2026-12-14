@@ -38,6 +38,10 @@ substitutions:
   _VPC_CONNECTOR: projects/main-presence-500410-f8/locations/us-central1/connectors/enterprise-ai-connector
   # Memorystore Redis private IP — update after provisioning (see Step 4 in README)
   _REDIS_URL: redis://10.0.0.3:6379/0
+  # Chat model for the backend and worker. Google retires old versions (gemini-2.0-flash
+  # now returns 404), so override this on the trigger rather than in the Cloud Run
+  # console — --set-env-vars below replaces console-set variables on every deploy.
+  _GEMINI_MODEL: gemini-2.5-flash
 
 options:
   logging: CLOUD_LOGGING_ONLY
@@ -155,7 +159,7 @@ steps:
           --vpc-connector="${_VPC_CONNECTOR}" \
           --vpc-egress=private-ranges-only \
           --add-cloudsql-instances="${_CLOUD_SQL_CONN}" \
-          --set-env-vars='APP_ENV='"$$env"',APP_DEBUG=false,DATABASE_AUTO_CREATE=false,REDIS_URL=${_REDIS_URL},STORAGE_BACKEND=gcs,GCS_BUCKET='"$$bucket"',GCS_PROJECT_ID=${_PROJECT_ID},MESSAGING_BACKEND=pubsub,AI_PROVIDER=gemini,CORS_ORIGINS=["http://localhost:3000"]' \
+          --set-env-vars='APP_ENV='"$$env"',APP_DEBUG=false,DATABASE_AUTO_CREATE=false,REDIS_URL=${_REDIS_URL},STORAGE_BACKEND=gcs,GCS_BUCKET='"$$bucket"',GCS_PROJECT_ID=${_PROJECT_ID},MESSAGING_BACKEND=pubsub,AI_PROVIDER=gemini,GEMINI_MODEL=${_GEMINI_MODEL},CORS_ORIGINS=["http://localhost:3000"]' \
           --set-secrets="APP_SECRET_KEY=APP_SECRET_KEY:latest,JWT_SECRET_KEY=JWT_SECRET_KEY:latest,DATABASE_URL=DATABASE_URL:latest,GEMINI_API_KEY=GEMINI_API_KEY:latest"
 
   # ── 5. Deploy Celery worker ─────────────────────────────────────────────────
@@ -184,7 +188,7 @@ steps:
           --add-cloudsql-instances="${_CLOUD_SQL_CONN}" \
           --command=bash \
           --args="-c,python3 -m http.server 8060 & celery -A backend.workers.celery_app worker --loglevel=info" \
-          --set-env-vars="APP_ENV=$$env,DATABASE_AUTO_CREATE=false,REDIS_URL=${_REDIS_URL},STORAGE_BACKEND=gcs,GCS_BUCKET=$$bucket,GCS_PROJECT_ID=${_PROJECT_ID},MESSAGING_BACKEND=pubsub,AI_PROVIDER=gemini" \
+          --set-env-vars="APP_ENV=$$env,DATABASE_AUTO_CREATE=false,REDIS_URL=${_REDIS_URL},STORAGE_BACKEND=gcs,GCS_BUCKET=$$bucket,GCS_PROJECT_ID=${_PROJECT_ID},MESSAGING_BACKEND=pubsub,AI_PROVIDER=gemini,GEMINI_MODEL=${_GEMINI_MODEL}" \
           --set-secrets="APP_SECRET_KEY=APP_SECRET_KEY:latest,JWT_SECRET_KEY=JWT_SECRET_KEY:latest,DATABASE_URL=DATABASE_URL:latest,GEMINI_API_KEY=GEMINI_API_KEY:latest"
 
   # ── 6. Get backend URL ──────────────────────────────────────────────────────

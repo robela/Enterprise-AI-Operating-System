@@ -37,6 +37,42 @@ def provider(monkeypatch):
     return GeminiProvider()
 
 
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [
+        # Newer 2.x names used to be silently rewritten to the retired gemini-2.0-flash.
+        ("gemini-2.5-flash", "gemini-2.5-flash"),
+        ("models/gemini-3.5-flash", "gemini-3.5-flash"),
+        ("  gemini-flash-latest  ", "gemini-flash-latest"),
+        ("", gemini.DEFAULT_GEMINI_MODEL),
+        (None, gemini.DEFAULT_GEMINI_MODEL),
+    ],
+)
+def test_configured_model_is_used_as_is(configured, expected) -> None:
+    assert GeminiProvider._resolve_model_name(configured) == expected
+
+
+@pytest.mark.parametrize("retired", ["gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro"])
+def test_defaults_do_not_use_retired_models(retired) -> None:
+    from backend.core.config.settings import Settings
+
+    assert gemini.DEFAULT_GEMINI_MODEL != retired
+    assert Settings.model_fields["gemini_model"].default != retired
+
+
+@pytest.mark.asyncio
+async def test_chat_uses_configured_model(monkeypatch) -> None:
+    FakeModel.instances = []
+    monkeypatch.setattr(gemini.genai, "configure", lambda **kwargs: None)
+    monkeypatch.setattr(gemini.genai, "GenerativeModel", FakeModel)
+    monkeypatch.setattr(gemini.settings, "gemini_model", "gemini-2.5-flash")
+
+    response = await GeminiProvider().chat(MESSAGES)
+
+    assert FakeModel.instances[-1].model_name == "gemini-2.5-flash"
+    assert response.model == "gemini-2.5-flash"
+
+
 MESSAGES = [
     ChatMessage(role="system", content="Answer in Amharic. Context: guideline text"),
     ChatMessage(role="user", content="first question"),

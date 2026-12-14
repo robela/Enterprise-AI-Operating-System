@@ -8,31 +8,25 @@ from backend.core.config.settings import settings
 
 _EMBEDDING_TASK_TYPES = {"document": "retrieval_document", "query": "retrieval_query"}
 
+# Used only when GEMINI_MODEL is blank. Google retires model versions (gemini-2.0-flash
+# and the 1.5 family now return 404), so the configured name is always passed through
+# unchanged rather than rewritten to a hardcoded older model. Before raising the default
+# to a newer generation, check the reranker (max_tokens=256): gemini-3.5-flash spends that
+# budget on thinking and returns truncated JSON.
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+
 
 class GeminiProvider(BaseAIProvider):
     provider_name = "gemini"
-    _known_fallback_models = ("gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro")
 
     def __init__(self):
         genai.configure(api_key=settings.gemini_api_key)
         self._model_name = self._resolve_model_name(settings.gemini_model)
 
-    @classmethod
-    def _resolve_model_name(cls, configured_name: str | None) -> str:
-        raw = (configured_name or "").strip()
-        if not raw:
-            return "gemini-2.0-flash"
-
-        normalized = raw.replace("models/", "")
-        if normalized in cls._known_fallback_models:
-            return normalized
-
-        # The repo uses an older google-generativeai SDK. Newer model names like
-        # gemini-2.5-flash can be rejected by the service/client combination.
-        if "2.5" in normalized or normalized.startswith("gemini-2."):
-            return "gemini-2.0-flash"
-
-        return normalized
+    @staticmethod
+    def _resolve_model_name(configured_name: str | None) -> str:
+        normalized = (configured_name or "").strip().removeprefix("models/")
+        return normalized or DEFAULT_GEMINI_MODEL
 
     def _prepare(self, messages: list[ChatMessage]) -> tuple[genai.GenerativeModel, list[dict]]:
         """Send system messages as Gemini's system instruction and the rest as turns."""
