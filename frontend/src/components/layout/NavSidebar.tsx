@@ -13,6 +13,7 @@ import {
   MessageSquare,
   Plus,
   ClipboardList,
+  ListChecks,
   LogOut,
 } from "lucide-react";
 
@@ -28,6 +29,12 @@ const navItems = [
     label: "Documents",
     href: "/documents",
     icon: FileText,
+    roles: ["admin", "tenant_admin"],
+  },
+  {
+    label: "Workflow fields",
+    href: "/workflow-fields",
+    icon: ListChecks,
     roles: ["admin", "tenant_admin"],
   },
   {

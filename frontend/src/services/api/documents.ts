@@ -19,14 +19,34 @@ export type ExtractedWorkflow = {
   workflow_id: string;
   document_id: string;
   name: string;
+  // What the workflow is for; the workflow picker reads it.
+  description: string;
   workflow_type: string;
   steps: string[];
   required_fields: string[];
   source_pages: number[];
   source_excerpt: string;
   confidence: string;
+  // extracted: untouched draft (replaced by re-extraction); edited or manual: kept.
+  origin: "extracted" | "edited" | "manual";
   status: "draft" | "approved" | "rejected";
+  reviewed_at?: string | null;
 };
+
+export type WorkflowExtraction = {
+  items: ExtractedWorkflow[];
+  drafts_created: number;
+  pages_with_instructions: number[];
+  // Pages holding reviewed or edited workflows, which extraction leaves alone.
+  skipped_pages: number[];
+  truncated: boolean;
+  truncated_pages: number[];
+};
+
+export type WorkflowInput = Pick<
+  ExtractedWorkflow,
+  "name" | "description" | "steps" | "required_fields" | "source_pages"
+>;
 
 export const documentService = {
   async getList(): Promise<Document[]> {
@@ -106,16 +126,33 @@ export const documentService = {
     return Array.isArray(data.items) ? data.items : [];
   },
 
-  async extractWorkflows(documentId: string): Promise<ExtractedWorkflow[]> {
-    const { data } = await apiClient.post<{ items?: ExtractedWorkflow[] }>(
+  async extractWorkflows(documentId: string): Promise<WorkflowExtraction> {
+    const { data } = await apiClient.post<Partial<WorkflowExtraction>>(
       `/api/v1/documents/${documentId}/extract-workflows`,
+      undefined,
+      { timeout: DOCUMENT_TRANSFER_TIMEOUT_MS },
     );
-    return Array.isArray(data.items) ? data.items : [];
+    return {
+      items: Array.isArray(data.items) ? data.items : [],
+      drafts_created: data.drafts_created ?? 0,
+      pages_with_instructions: data.pages_with_instructions ?? [],
+      skipped_pages: data.skipped_pages ?? [],
+      truncated: data.truncated ?? false,
+      truncated_pages: data.truncated_pages ?? [],
+    };
+  },
+
+  async createWorkflow(documentId: string, workflow: WorkflowInput): Promise<ExtractedWorkflow> {
+    const { data } = await apiClient.post<ExtractedWorkflow>(
+      `/api/v1/documents/${documentId}/extracted-workflows`,
+      workflow,
+    );
+    return data;
   },
 
   async updateExtractedWorkflow(
     workflowId: string,
-    update: Pick<ExtractedWorkflow, "name" | "steps" | "required_fields">,
+    update: Partial<WorkflowInput>,
   ): Promise<ExtractedWorkflow> {
     const { data } = await apiClient.patch<ExtractedWorkflow>(
       `/api/v1/documents/extracted-workflows/${workflowId}`,

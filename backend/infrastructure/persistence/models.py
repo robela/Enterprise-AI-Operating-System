@@ -2,7 +2,7 @@
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, JSON
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, JSON, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from pgvector.sqlalchemy import Vector
 
@@ -127,15 +127,37 @@ class ExtractedWorkflowModel(Base):
     tenant_id: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
     document_id: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
+    # What the workflow is for, in the admin's words; the workflow picker reads it.
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     workflow_type: Mapped[str] = mapped_column(String(50), default="assessment", nullable=False)
     steps: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     required_fields: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     source_pages: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     source_excerpt: Mapped[str] = mapped_column(Text, default="", nullable=False)
     confidence: Mapped[str] = mapped_column(String(20), default="medium", nullable=False)
+    # "extracted" (untouched draft), "edited" (an admin changed it) or "manual".
+    # Re-extraction replaces only untouched extracted drafts.
+    origin: Mapped[str] = mapped_column(String(20), default="extracted", nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False, index=True)
     reviewed_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class WorkflowFieldModel(Base):
+    """A tenant's own version of a workflow field (see backend/ai/workflows/fields.py).
+
+    Rows override the built-in field of the same key or add new fields. Keys never
+    change, which keeps saved chats and workflows readable."""
+    __tablename__ = "workflow_fields"
+    __table_args__ = (UniqueConstraint("tenant_id", "key", name="uq_workflow_fields_tenant_key"),)
+
+    field_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
+    key: Mapped[str] = mapped_column(String(64), nullable=False)
+    definition: Mapped[dict] = mapped_column(JSON, nullable=False)
+    updated_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 

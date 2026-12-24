@@ -64,8 +64,24 @@ class ChatResponse(BaseModel):
 
 class CompletenessMetadata(BaseModel):
     workflow_id: str | None = None
+    workflow_name: str | None = None
     missing_fields: list[str] = []
+    # Required details answered "Not known", or not given after being asked once.
+    unknown_fields: list[str] = []
+    # Missing details whose typed value was not accepted (unit or range).
+    invalid_fields: list[str] = []
+    # Field records (label, question, answer type, choices, units, translations) for
+    # the missing and not-known details: the follow-up form is built from these.
+    fields: list[dict] = []
     source_pages: list[int] = []
+    complete: bool = False
+
+    @classmethod
+    def from_agent(cls, metadata: dict) -> "CompletenessMetadata | None":
+        info = metadata.get("completeness")
+        if isinstance(info, dict):
+            return cls.model_validate(info)
+        return None
 
 
 class Conversation(BaseModel):
@@ -255,6 +271,20 @@ async def chat(
                 {"role": role, "content": content}
                 for role, content in history_result.all()
             ]
+            # The follow-up form the last answer asked, if any: a reply to it continues
+            # that workflow, and its questions are asked only once.
+            last_citations = await db.scalar(
+                select(MessageModel.citations)
+                .where(
+                    MessageModel.conversation_id == conversation.conversation_id,
+                    MessageModel.role == "assistant",
+                )
+                .order_by(MessageModel.created_at.desc())
+                .limit(1)
+            )
+            previous_completeness = (
+                last_citations.get("completeness") if isinstance(last_citations, dict) else None
+            )
 
             orchestrator = OrchestratorAgent()
             context = AgentContext(
@@ -266,6 +296,7 @@ async def chat(
                     "tenant_settings": tenant_settings,
                     "language": language,
                     "english_query": english_query,
+                    "previous_completeness": previous_completeness,
                 },
             )
             result = await orchestrator.run(context)
@@ -276,14 +307,15 @@ async def chat(
             agent_metadata = result.metadata or {}
             trace = [result.metadata] if result.metadata else None
 
-        completeness = (
-            CompletenessMetadata(
+        completeness = CompletenessMetadata.from_agent(agent_metadata)
+        if completeness is None and agent_name == "completeness" and agent_metadata.get("workflow_id"):
+            completeness = CompletenessMetadata(
                 workflow_id=agent_metadata.get("workflow_id"),
                 missing_fields=agent_metadata.get("missing_fields", []),
                 source_pages=agent_metadata.get("source_pages", []),
             )
-            if agent_name == "completeness" else None
-        )
+        # Case text is chat content; keep it out of the stored trace metadata.
+        agent_metadata = {key: value for key, value in agent_metadata.items() if key != "case_texts"}
         # Saved with the message so the follow-up form comes back with the conversation.
         citations: dict = {"sources": sources}
         if completeness:

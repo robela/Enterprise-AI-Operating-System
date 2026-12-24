@@ -22,12 +22,12 @@ import { apiClient } from "@/services/api/client";
 import {
   documentService,
   type DocumentChunkPreview,
-  type ExtractedWorkflow,
 } from "@/services/api/documents";
 import { Button } from "@/components/ui/button";
 import type { DocumentTypeValue, LifecycleStatus } from "@/types/document";
 import { useAuth } from "@/utils/auth";
 import { AddDocumentSidebarContent } from "./components/AddDocumentSidebarContent";
+import { DocumentWorkflows } from "./components/DocumentWorkflows";
 import { DocumentTable } from "./components/DocumentTable";
 import { EditDocumentSidebarContent } from "./components/EditDocumentSidebarContent";
 import { PdfPreview } from "./components/PdfPreview";
@@ -66,14 +66,6 @@ export default function DocumentsPage() {
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
   const [pageCount, setPageCount] = useState<number | null>(null);
-  const [extractedWorkflows, setExtractedWorkflows] = useState<ExtractedWorkflow[]>([]);
-  const [isWorkflowsLoading, setIsWorkflowsLoading] = useState(false);
-  const [isExtractingWorkflows, setIsExtractingWorkflows] = useState(false);
-  const [workflowError, setWorkflowError] = useState<string | null>(null);
-  const [editingWorkflowId, setEditingWorkflowId] = useState<string | null>(null);
-  const [workflowName, setWorkflowName] = useState("");
-  const [workflowSteps, setWorkflowSteps] = useState("");
-  const [workflowFields, setWorkflowFields] = useState("");
   const [showEditDocSidebar, setShowEditDocSidebar] = useState(false);
   const [selectedDocumentId, setSelectedDocumentId] = useState<string | null>(null);
   const [isDeactivating, setIsDeactivating] = useState(false);
@@ -251,23 +243,6 @@ export default function DocumentsPage() {
     };
   }, [showViewDocSidebar, viewTab, viewedDocument]);
 
-  const loadExtractedWorkflows = useCallback(async (documentId: string) => {
-    setIsWorkflowsLoading(true);
-    setWorkflowError(null);
-    try {
-      setExtractedWorkflows(await documentService.getExtractedWorkflows(documentId));
-    } catch (error) {
-      setWorkflowError(getErrorMessage(error, "Unable to load extracted workflows."));
-    } finally {
-      setIsWorkflowsLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!showViewDocSidebar || viewTab !== "extracted" || !viewedDocument) return;
-    void loadExtractedWorkflows(viewedDocument.document_id);
-  }, [loadExtractedWorkflows, showViewDocSidebar, viewTab, viewedDocument]);
-
   const handleAddSidebarChange = (open: boolean) => {
     setShowAddDocSidebar(open);
     if (open && isTenantAdmin) {
@@ -344,9 +319,6 @@ export default function DocumentsPage() {
       setDocumentChunks([]);
       setChunksError(null);
       setPageCount(null);
-      setExtractedWorkflows([]);
-      setWorkflowError(null);
-      setEditingWorkflowId(null);
     }
   };
 
@@ -390,58 +362,6 @@ export default function DocumentsPage() {
       toast.error(getErrorMessage(error, "Unable to retry document ingestion"));
     } finally {
       setReingestingDocumentId(null);
-    }
-  };
-
-  const onExtractWorkflows = async () => {
-    if (!viewedDocument) return;
-    setIsExtractingWorkflows(true);
-    setWorkflowError(null);
-    try {
-      const workflows = await documentService.extractWorkflows(viewedDocument.document_id);
-      setExtractedWorkflows(workflows);
-      toast.success(`${workflows.length} workflow drafts extracted`);
-    } catch (error) {
-      setWorkflowError(getErrorMessage(error, "Workflow extraction failed."));
-    } finally {
-      setIsExtractingWorkflows(false);
-    }
-  };
-
-  const beginWorkflowEdit = (workflow: ExtractedWorkflow) => {
-    setEditingWorkflowId(workflow.workflow_id);
-    setWorkflowName(workflow.name);
-    setWorkflowSteps(workflow.steps.join("\n"));
-    setWorkflowFields(workflow.required_fields.join(", "));
-  };
-
-  const onSaveWorkflow = async () => {
-    if (!editingWorkflowId) return;
-    try {
-      const updated = await documentService.updateExtractedWorkflow(editingWorkflowId, {
-        name: workflowName.trim(),
-        steps: workflowSteps.split("\n").map((step) => step.trim()).filter(Boolean),
-        required_fields: workflowFields.split(",").map((field) => field.trim()).filter(Boolean),
-      });
-      setExtractedWorkflows((workflows) => workflows.map((workflow) =>
-        workflow.workflow_id === updated.workflow_id ? updated : workflow,
-      ));
-      setEditingWorkflowId(null);
-      toast.success("Workflow draft saved");
-    } catch (error) {
-      toast.error(getErrorMessage(error, "Unable to save workflow draft"));
-    }
-  };
-
-  const onReviewWorkflow = async (workflowId: string, action: "approve" | "reject") => {
-    try {
-      const updated = await documentService.reviewExtractedWorkflow(workflowId, action);
-      setExtractedWorkflows((workflows) => workflows.map((workflow) =>
-        workflow.workflow_id === updated.workflow_id ? updated : workflow,
-      ));
-      toast.success(action === "approve" ? "Workflow approved" : "Workflow rejected");
-    } catch (error) {
-      toast.error(getErrorMessage(error, "Unable to review workflow"));
     }
   };
 
@@ -625,41 +545,11 @@ export default function DocumentsPage() {
 
               {viewTab === "extracted" && (
                 <div role="tabpanel" className="min-h-0 flex-1 overflow-y-auto py-5">
-                  <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                    <p className="text-sm text-muted-foreground">Drafts are extracted from explicit PDF instructions and require review before use.</p>
-                    <Button size="sm" onClick={() => void onExtractWorkflows()} disabled={isExtractingWorkflows || !viewedDocument.filename.toLowerCase().endsWith(".pdf")}>
-                      <ListChecks className="mr-2 h-4 w-4" />{isExtractingWorkflows ? "Extracting..." : "Extract"}
-                    </Button>
-                  </div>
-                  {workflowError && <p className="mb-4 text-sm text-destructive">{workflowError}</p>}
-                  {isWorkflowsLoading && <p className="text-sm text-muted-foreground">Loading extracted workflows...</p>}
-                  {!isWorkflowsLoading && !workflowError && extractedWorkflows.length === 0 && (
-                    <p className="text-sm text-muted-foreground">No workflow drafts exist yet. Select Extract to create reviewable drafts from this PDF.</p>
-                  )}
-                  <div className="space-y-3">
-                    {extractedWorkflows.map((workflow) => (
-                      <article key={workflow.workflow_id} className="rounded-md border p-4 text-sm">
-                        {editingWorkflowId === workflow.workflow_id ? (
-                          <div className="space-y-3">
-                            <input aria-label="Workflow name" value={workflowName} onChange={(event) => setWorkflowName(event.target.value)} className="h-9 w-full rounded-md border px-3" />
-                            <textarea aria-label="Workflow steps" value={workflowSteps} onChange={(event) => setWorkflowSteps(event.target.value)} className="min-h-28 w-full rounded-md border p-3" />
-                            <input aria-label="Required fields" value={workflowFields} onChange={(event) => setWorkflowFields(event.target.value)} className="h-9 w-full rounded-md border px-3" placeholder="field_one, field_two" />
-                            <div className="flex gap-2"><Button size="sm" onClick={() => void onSaveWorkflow()}>Save draft</Button><Button size="sm" variant="outline" onClick={() => setEditingWorkflowId(null)}>Cancel</Button></div>
-                          </div>
-                        ) : (
-                          <>
-                            <div className="flex flex-wrap items-start justify-between gap-3">
-                              <div><h3 className="font-semibold text-foreground">{workflow.name}</h3><p className="mt-1 text-xs text-muted-foreground">Pages {workflow.source_pages.join(", ")} · {workflow.confidence} confidence · {workflow.status}</p></div>
-                              <div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => beginWorkflowEdit(workflow)}>Edit</Button>{workflow.status === "draft" && <><Button size="icon" aria-label="Approve workflow" title="Approve workflow" onClick={() => void onReviewWorkflow(workflow.workflow_id, "approve")}><Check className="h-4 w-4" /></Button><Button size="icon" variant="destructive" aria-label="Reject workflow" title="Reject workflow" onClick={() => void onReviewWorkflow(workflow.workflow_id, "reject")}><X className="h-4 w-4" /></Button></>}</div>
-                            </div>
-                            <ol className="mt-3 list-decimal space-y-1 pl-5 text-foreground">{workflow.steps.map((step, index) => <li key={`${workflow.workflow_id}-${index}`}>{step}</li>)}</ol>
-                            <p className="mt-3 text-xs text-muted-foreground">Required fields: {workflow.required_fields.length ? workflow.required_fields.join(", ") : "Set during review"}</p>
-                            <p className="mt-2 whitespace-pre-wrap border-l-2 pl-3 text-xs text-muted-foreground">{workflow.source_excerpt}</p>
-                          </>
-                        )}
-                      </article>
-                    ))}
-                  </div>
+                  <DocumentWorkflows
+                    key={viewedDocument.document_id}
+                    documentId={viewedDocument.document_id}
+                    isPdf={viewedDocument.filename.toLowerCase().endsWith(".pdf")}
+                  />
                 </div>
               )}
             </div>

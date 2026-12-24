@@ -207,7 +207,8 @@ export default function ChatMessage({
 
         {!isUser && message.completeness && message.completeness.missing_fields.length > 0 && onSubmitClinicalFollowUp && (
           <ClinicalFollowUpForm
-            missingFields={message.completeness.missing_fields}
+            completeness={message.completeness}
+            language={message.original_language}
             disabled={disabled}
             onSubmit={onSubmitClinicalFollowUp}
           />

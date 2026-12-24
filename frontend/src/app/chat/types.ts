@@ -1,3 +1,5 @@
+import type { WorkflowField } from "@/services/api/workflowFields";
+
 interface ChatImage {
   image_id: number;
   image_data: string;
@@ -18,8 +20,17 @@ interface ChatVideoSegment {
 
 interface CompletenessMetadata {
   workflow_id?: string;
+  workflow_name?: string | null;
   missing_fields: string[];
+  // Required details answered "Not known", or not given after being asked once.
+  unknown_fields?: string[];
+  // Missing details whose typed value was not accepted (unit or range).
+  invalid_fields?: string[];
+  // Field records for the missing and not-known details; the form is built from these.
+  // Answers saved before field records existed have none.
+  fields?: WorkflowField[];
   source_pages: number[];
+  complete?: boolean;
 }
 
 interface Message {

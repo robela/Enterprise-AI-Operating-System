@@ -33,8 +33,18 @@ def get_document_service(db: Annotated[AsyncSession, Depends(get_db)]) -> Docume
 
 class WorkflowUpdateRequest(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=255)
+    description: str | None = Field(None, max_length=2000)
     steps: list[str] | None = Field(None, max_length=50)
     required_fields: list[str] | None = Field(None, max_length=30)
+    source_pages: list[int] | None = Field(None, max_length=50)
+
+
+class WorkflowCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=255)
+    description: str = Field("", max_length=2000)
+    steps: list[str] = Field(default_factory=list, max_length=50)
+    required_fields: list[str] = Field(default_factory=list, max_length=30)
+    source_pages: list[int] = Field(default_factory=list, max_length=50)
 
 
 class CompletenessCheckRequest(BaseModel):
@@ -46,13 +56,16 @@ def _serialize_workflow(workflow) -> dict:
         "workflow_id": workflow.workflow_id,
         "document_id": workflow.document_id,
         "name": workflow.name,
+        "description": workflow.description or "",
         "workflow_type": workflow.workflow_type,
         "steps": workflow.steps or [],
         "required_fields": workflow.required_fields or [],
         "source_pages": workflow.source_pages or [],
         "source_excerpt": workflow.source_excerpt,
         "confidence": workflow.confidence,
+        "origin": workflow.origin or "extracted",
         "status": workflow.status,
+        "reviewed_at": workflow.reviewed_at.isoformat() if workflow.reviewed_at else None,
     }
 
 
@@ -425,11 +438,47 @@ async def extract_document_workflows(
         raise ValidationException("Workflow extraction is currently available for PDF documents only")
 
     content = await get_storage().download(doc.storage_path)
-    drafts = extract_workflow_drafts(extract_pdf_pages(content))
-    workflows = await ExtractedWorkflowService(db).replace_drafts(
-        current_user.tenant_id, doc.document_id, drafts
+    pages = extract_pdf_pages(content)
+    if not any(page.strip() for page in pages):
+        raise ValidationException(
+            "The stored PDF has no extractable text; upload a text-readable or OCR-processed PDF. "
+            "Existing workflows were kept."
+        )
+    workflows, report, skipped_pages = await ExtractedWorkflowService(db).extract(
+        current_user.tenant_id, doc.document_id, pages
     )
-    return {"items": [_serialize_workflow(workflow) for workflow in workflows]}
+    return {
+        "items": [_serialize_workflow(workflow) for workflow in workflows],
+        "drafts_created": len(report.drafts),
+        "pages_with_instructions": report.pages_with_instructions,
+        # Pages holding reviewed or edited workflows, which extraction leaves alone.
+        "skipped_pages": skipped_pages,
+        "truncated": report.truncated,
+        "truncated_pages": report.truncated_pages,
+    }
+
+
+@router.post("/{document_id}/extracted-workflows", status_code=201)
+async def create_document_workflow(
+    document_id: str,
+    body: WorkflowCreateRequest,
+    current_user: CurrentUser = Depends(get_current_user),
+    service: DocumentService = Depends(get_document_service),
+    db: Annotated[AsyncSession, Depends(get_db)] = None,
+):
+    """Write a workflow by hand; it starts as a draft for review."""
+    _require_tenant_admin(current_user)
+    doc = await service.get(document_id, current_user.tenant_id)
+    workflow = await ExtractedWorkflowService(db).create(
+        current_user.tenant_id,
+        doc.document_id,
+        name=body.name,
+        description=body.description,
+        steps=body.steps,
+        required_fields=body.required_fields,
+        source_pages=body.source_pages,
+    )
+    return _serialize_workflow(workflow)
 
 
 @router.get("/{document_id}/extracted-workflows")
@@ -456,8 +505,10 @@ async def update_extracted_workflow(
         current_user.tenant_id,
         workflow_id,
         name=body.name,
+        description=body.description,
         steps=body.steps,
         required_fields=body.required_fields,
+        source_pages=body.source_pages,
     )
     return _serialize_workflow(workflow)
 

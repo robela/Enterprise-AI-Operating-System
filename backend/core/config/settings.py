@@ -81,6 +81,13 @@ class Settings(BaseSettings):
     rag_query_rewrite: bool = Field(True, alias="RAG_QUERY_REWRITE")
     rag_rewrite_history_turns: int = Field(6, alias="RAG_REWRITE_HISTORY_TURNS")
 
+    # Workflow follow-up questions. How the approved workflow for a question is chosen:
+    # "llm" (shortlist by similarity, then the chat model picks one or none; one extra
+    # LLM call) or "fields" (the workflow whose required fields best match the details
+    # given; no LLM call, but some workflow is always chosen).
+    workflow_selection_mode: str = Field("llm", alias="WORKFLOW_SELECTION_MODE")
+    workflow_shortlist_size: int = Field(8, alias="WORKFLOW_SHORTLIST_SIZE")
+
     # LLM call resilience (all providers): per-call timeout and retries for temporary
     # failures only (timeouts, rate limits, 5xx).
     llm_timeout_seconds: float = Field(120, alias="LLM_TIMEOUT_SECONDS")

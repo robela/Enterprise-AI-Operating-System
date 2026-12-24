@@ -7,6 +7,8 @@ os.environ.setdefault("APP_SECRET_KEY", "test-secret-key-for-unit-tests-only")
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 os.environ.setdefault("JWT_SECRET_KEY", "test-jwt-secret-for-unit-tests-only")
 os.environ.setdefault("APP_ENV", "test")
+# Deterministic workflow choice by default; picker tests pass their own fake model.
+os.environ.setdefault("WORKFLOW_SELECTION_MODE", "fields")
 
 import pytest
 import pytest_asyncio
