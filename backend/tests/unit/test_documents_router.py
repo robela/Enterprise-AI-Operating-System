@@ -1,3 +1,5 @@
+import re
+
 import pytest
 from sqlalchemy import select
 
@@ -63,15 +65,22 @@ def document_dependency_stubs(monkeypatch):
     }
 
 
-def _token(*, user_id: str, tenant_id: str) -> str:
+def _token(*, user_id: str, tenant_id: str, roles: list[str] | None = None) -> str:
     return create_access_token(
         user_id,
         extra_claims={
             "tenant_id": tenant_id,
-            "roles": ["admin"],
+            "roles": roles or ["admin"],
             "scopes": ["admin"],
         },
     )
+
+
+KEY_PATTERN = r"^{tenant}/documents/[0-9a-f]{{32}}/{name}$"
+
+
+def _assert_key(key: str, tenant: str, name: str) -> None:
+    assert re.match(KEY_PATTERN.format(tenant=re.escape(tenant), name=re.escape(name)), key), key
 
 
 @pytest.mark.asyncio
@@ -94,7 +103,7 @@ async def test_upload_document_indexes_and_persists(client, db_session, document
 
     storage = document_dependency_stubs["storage"]
     assert len(storage.upload_calls) == 1
-    assert storage.upload_calls[0]["key"] == "tenant-doc-a/documents/notes.txt"
+    _assert_key(storage.upload_calls[0]["key"], "tenant-doc-a", "notes.txt")
 
     pipelines = document_dependency_stubs["pipelines"]
     assert len(pipelines) == 1
@@ -248,9 +257,10 @@ async def test_replace_document_reindexes_and_cleans_old_storage(client, db_sess
 
     storage = document_dependency_stubs["storage"]
     assert len(storage.upload_calls) == 2
-    assert storage.upload_calls[0]["key"] == "tenant-doc-b/documents/policy-v1.txt"
-    assert storage.upload_calls[1]["key"] == f"tenant-doc-b/documents/{document_id}/policy-v2.txt"
-    assert storage.delete_calls == ["local://tenant-doc-b/documents/policy-v1.txt"]
+    old_key, new_key = storage.upload_calls[0]["key"], storage.upload_calls[1]["key"]
+    _assert_key(old_key, "tenant-doc-b", "policy-v1.txt")
+    _assert_key(new_key, "tenant-doc-b", "policy-v2.txt")
+    assert storage.delete_calls == [f"local://{old_key}"]
 
     pipelines = document_dependency_stubs["pipelines"]
     assert len(pipelines) == 2
@@ -263,7 +273,7 @@ async def test_replace_document_reindexes_and_cleans_old_storage(client, db_sess
     )
     assert persisted is not None
     assert persisted.filename == "policy-v2.txt"
-    assert persisted.storage_path == f"local://tenant-doc-b/documents/{document_id}/policy-v2.txt"
+    assert persisted.storage_path == f"local://{new_key}"
     assert persisted.doc_type == "secondary"
     assert persisted.status == "indexed"
     assert (persisted.metadata_ or {}).get("lifecycle_status") == "active"
@@ -294,7 +304,7 @@ async def test_delete_document_removes_record_and_vector_chunks(client, db_sessi
     assert persisted is None
 
     storage = document_dependency_stubs["storage"]
-    assert storage.delete_calls == ["local://tenant-doc-c/documents/cleanup.txt"]
+    assert storage.delete_calls == [f"local://{storage.upload_calls[0]['key']}"]
 
     pipelines = document_dependency_stubs["pipelines"]
     assert len(pipelines) == 2
@@ -414,3 +424,110 @@ async def test_approved_workflow_reports_only_missing_required_fields(
         "nutrition_status",
         "immunization_status",
     ]
+
+
+@pytest.mark.asyncio
+async def test_same_filename_twice_gets_separate_storage(client, document_dependency_stubs) -> None:
+    token = _token(user_id="doc-user-dup", tenant_id="tenant-doc-dup")
+    for body in (b"first", b"second"):
+        response = await client.post(
+            "/api/v1/documents",
+            headers={"Authorization": f"Bearer {token}"},
+            files={"file": ("guide.pdf", body, "application/pdf")},
+        )
+        assert response.status_code == 201
+
+    keys = [call["key"] for call in document_dependency_stubs["storage"].upload_calls]
+    assert len(set(keys)) == 2
+    for key in keys:
+        _assert_key(key, "tenant-doc-dup", "guide.pdf")
+
+
+@pytest.mark.asyncio
+async def test_upload_filename_cannot_leave_the_tenant_folder(client, document_dependency_stubs) -> None:
+    token = _token(user_id="doc-user-path", tenant_id="tenant-doc-path")
+    response = await client.post(
+        "/api/v1/documents",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": ("../../tenant-other/documents/x.txt", b"text", "text/plain")},
+    )
+    assert response.status_code == 201
+    _assert_key(document_dependency_stubs["storage"].upload_calls[0]["key"], "tenant-doc-path", "x.txt")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("filename", "expected"),
+    [
+        (
+            "የጤና መመሪያ.pdf",
+            "inline; filename=\"document.pdf\"; "
+            "filename*=UTF-8''%E1%8B%A8%E1%8C%A4%E1%8A%93%20%E1%88%98%E1%88%98%E1%88%AA%E1%8B%AB.pdf",
+        ),
+        ("plain.pdf", "inline; filename=\"plain.pdf\"; filename*=UTF-8''plain.pdf"),
+    ],
+)
+async def test_document_content_opens_for_any_filename(
+    client, document_dependency_stubs, filename, expected
+) -> None:
+    token = _token(user_id="doc-user-open", tenant_id="tenant-doc-open")
+    create_response = await client.post(
+        "/api/v1/documents",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": (filename, b"placeholder", "application/pdf")},
+    )
+    assert create_response.status_code == 201
+    document_id = create_response.json()["document_id"]
+
+    response = await client.get(
+        f"/api/v1/documents/{document_id}/content",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/pdf"
+    assert response.headers["content-disposition"] == expected
+
+
+def test_content_disposition_escapes_quotes_and_folders() -> None:
+    from backend.api.rest.documents_router import _content_disposition
+
+    assert _content_disposition('Guide "v2".pdf') == (
+        "inline; filename=\"Guide v2.pdf\"; filename*=UTF-8''Guide%20%22v2%22.pdf"
+    )
+    assert _content_disposition("a\\b/c.pdf") == "inline; filename=\"c.pdf\"; filename*=UTF-8''c.pdf"
+    assert _content_disposition("") == "inline; filename=\"upload\"; filename*=UTF-8''upload"
+
+
+@pytest.mark.asyncio
+async def test_tenant_users_cannot_change_documents(client, document_dependency_stubs) -> None:
+    admin = _token(user_id="doc-admin", tenant_id="tenant-doc-roles", roles=["tenant_admin"])
+    user = _token(user_id="doc-reader", tenant_id="tenant-doc-roles", roles=["tenant_user"])
+
+    created = await client.post(
+        "/api/v1/documents",
+        headers={"Authorization": f"Bearer {admin}"},
+        files={"file": ("policy.txt", b"policy", "text/plain")},
+    )
+    assert created.status_code == 201
+    document_id = created.json()["document_id"]
+    as_user = {"Authorization": f"Bearer {user}"}
+
+    attempts = [
+        client.post("/api/v1/documents", headers=as_user, files={"file": ("x.txt", b"x", "text/plain")}),
+        client.put(
+            f"/api/v1/documents/{document_id}", headers=as_user, files={"file": ("x.txt", b"x", "text/plain")}
+        ),
+        client.patch(
+            f"/api/v1/documents/{document_id}/lifecycle", headers=as_user, data={"lifecycle_status": "inactive"}
+        ),
+        client.delete(f"/api/v1/documents/{document_id}", headers=as_user),
+    ]
+    for attempt in attempts:
+        assert (await attempt).status_code == 403
+
+    # Reading stays open to everyone in the tenant.
+    listed = await client.get("/api/v1/documents", headers=as_user)
+    assert listed.status_code == 200
+    assert [item["document_id"] for item in listed.json()["items"]] == [document_id]
+    assert len(document_dependency_stubs["storage"].upload_calls) == 1

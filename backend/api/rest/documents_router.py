@@ -1,5 +1,8 @@
 """Documents REST endpoints."""
 from typing import Annotated
+from urllib.parse import quote
+from uuid import uuid4
+
 import structlog
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query, Response
@@ -72,6 +75,33 @@ def _serialize_workflow(workflow) -> dict:
 def _require_tenant_admin(current_user: CurrentUser) -> None:
     if not ({"admin", "tenant_admin"} & set(current_user.roles or [])):
         raise HTTPException(status_code=403, detail="Tenant administrator access is required")
+
+
+def _safe_filename(filename: str | None) -> str:
+    """The file's own name, without any folder part or control characters."""
+    name = (filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+    name = "".join(ch for ch in name if ch.isprintable()).strip()
+    return name if name not in {"", ".", ".."} else "upload"
+
+
+def _storage_key(tenant_id: str, filename: str | None) -> str:
+    """A storage key no other upload shares, even when two files have the same name."""
+    return f"{tenant_id}/documents/{uuid4().hex}/{_safe_filename(filename)}"
+
+
+def _content_disposition(filename: str) -> str:
+    """An inline Content-Disposition header that is valid for any filename.
+
+    HTTP headers must be Latin-1, so a name in Amharic or another script goes in the
+    RFC 5987 ``filename*`` parameter, with an ASCII fallback in ``filename``.
+    """
+    name = _safe_filename(filename)
+    fallback = "".join(ch for ch in name if 32 <= ord(ch) < 127 and ch not in '"\\').strip()
+    if not fallback or fallback.startswith("."):
+        # Nothing readable is left of the name; keep only a plain extension.
+        extension = name.rsplit(".", 1)[-1] if "." in name else ""
+        fallback = f"document.{extension}" if extension.isascii() and extension.isalnum() else "document"
+    return f"inline; filename=\"{fallback}\"; filename*=UTF-8''{quote(name, safe='')}"
 
 
 async def _create_workflow_drafts(
@@ -148,12 +178,13 @@ async def upload_document(
     service: DocumentService = Depends(get_document_service),
     db: Annotated[AsyncSession, Depends(get_db)] = None,
 ):
+    _require_tenant_admin(current_user)
     parsed_document_type = _parse_document_type(document_type)
     parsed_lifecycle_status = _parse_lifecycle_status(lifecycle_status)
 
     storage = get_storage()
     content = await file.read()
-    key = f"{current_user.tenant_id}/documents/{file.filename}"
+    key = _storage_key(current_user.tenant_id, file.filename)
 
     storage_path = await _upload_to_storage(
         storage,
@@ -234,6 +265,7 @@ async def replace_document(
     service: DocumentService = Depends(get_document_service),
     db: Annotated[AsyncSession, Depends(get_db)] = None,
 ):
+    _require_tenant_admin(current_user)
     parsed_document_type = _parse_document_type(document_type) if document_type is not None else None
     parsed_lifecycle_status = _parse_lifecycle_status(lifecycle_status) if lifecycle_status is not None else None
 
@@ -242,7 +274,7 @@ async def replace_document(
 
     existing = await service.get(document_id, current_user.tenant_id)
     old_storage_path = existing.storage_path
-    key = f"{current_user.tenant_id}/documents/{document_id}/{file.filename}"
+    key = _storage_key(current_user.tenant_id, file.filename)
 
     new_storage_path = await _upload_to_storage(
         storage,
@@ -332,6 +364,7 @@ async def update_document_lifecycle(
     service: DocumentService = Depends(get_document_service),
     db: Annotated[AsyncSession, Depends(get_db)] = None,
 ):
+    _require_tenant_admin(current_user)
     parsed_lifecycle_status = _parse_lifecycle_status(lifecycle_status)
     doc = await service.update_metadata(
         document_id=document_id,
@@ -600,7 +633,7 @@ async def get_document_content(
     return Response(
         content=content,
         media_type=media_type or "application/octet-stream",
-        headers={"Content-Disposition": f'inline; filename="{doc.filename}"'},
+        headers={"Content-Disposition": _content_disposition(doc.filename)},
     )
 
 
@@ -698,6 +731,7 @@ async def delete_document(
     current_user: CurrentUser = Depends(get_current_user),
     service: DocumentService = Depends(get_document_service),
 ):
+    _require_tenant_admin(current_user)
     doc = await service.get(document_id, current_user.tenant_id)
     await service.delete(document_id, current_user.tenant_id)
 
