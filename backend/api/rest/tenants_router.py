@@ -225,12 +225,11 @@ async def create_tenant(
 
     if body.bootstrap_admin:
         user_repo = SQLAlchemyUserRepository(db)
-        existing_admin = await user_repo.get_by_email(
-            str(body.bootstrap_admin.email), body.tenant_id
-        )
+        # Emails are unique across tenants: sign-in finds the account by email alone.
+        existing_admin = await user_repo.get_by_email_any_tenant(str(body.bootstrap_admin.email))
         if existing_admin:
             raise ConflictException(
-                f"User with email {str(body.bootstrap_admin.email)!r} already exists for tenant {body.tenant_id!r}"
+                f"User with email {str(body.bootstrap_admin.email)!r} already exists"
             )
 
         admin_user = User.create(

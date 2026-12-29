@@ -70,6 +70,32 @@ async def test_admin_can_create_tenant_with_bootstrap_admin(client, db_session) 
 
 
 @pytest.mark.asyncio
+async def test_bootstrap_admin_email_cannot_exist_in_another_tenant(client) -> None:
+    token = _token(user_id="platform-admin", tenant_id="default", roles=["admin"], scopes=["admin"])
+
+    def body(tenant_id: str) -> dict:
+        return {
+            "tenant_id": tenant_id,
+            "name": tenant_id.title(),
+            "plan": "starter",
+            "max_users": 5,
+            "bootstrap_admin": {
+                "email": "Same.Admin@moh.gov",
+                "full_name": "Same Admin",
+                "password": "SameAdmin@123",
+            },
+        }
+
+    headers = {"Authorization": f"Bearer {token}"}
+    first = await client.post("/api/v1/tenants", headers=headers, json=body("tenant-one"))
+    assert first.status_code == 201
+
+    second = await client.post("/api/v1/tenants", headers=headers, json=body("tenant-two"))
+    assert second.status_code == 409
+    assert "already exists" in second.json()["message"]
+
+
+@pytest.mark.asyncio
 async def test_list_tenants_is_admin_only_and_honors_include_inactive(client, db_session) -> None:
     now = datetime.now(timezone.utc)
     db_session.add_all(

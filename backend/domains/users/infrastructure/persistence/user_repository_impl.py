@@ -38,11 +38,18 @@ class SQLAlchemyUserRepository(UserRepository):
         return self._to_domain(model) if model else None
 
     async def get_by_email_any_tenant(self, email: str) -> User | None:
+        # first(), not scalar_one_or_none(): an email created twice must not raise.
+        result = await self._session.execute(
+            select(UserModel).where(UserModel.email == email.lower()).limit(1)
+        )
+        model = result.scalars().first()
+        return self._to_domain(model) if model else None
+
+    async def list_by_email(self, email: str) -> list[User]:
         result = await self._session.execute(
             select(UserModel).where(UserModel.email == email.lower())
         )
-        model = result.scalar_one_or_none()
-        return self._to_domain(model) if model else None
+        return [self._to_domain(m) for m in result.scalars().all()]
 
     async def save(self, user: User) -> None:
         result = await self._session.execute(

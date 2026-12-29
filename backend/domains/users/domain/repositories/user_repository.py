@@ -18,6 +18,10 @@ class UserRepository(ABC):
     async def get_by_email_any_tenant(self, email: str) -> User | None: ...
 
     @abstractmethod
+    async def list_by_email(self, email: str) -> list[User]:
+        """Every account with this email, in any tenant (older data can hold more than one)."""
+
+    @abstractmethod
     async def save(self, user: User) -> None: ...
 
     @abstractmethod

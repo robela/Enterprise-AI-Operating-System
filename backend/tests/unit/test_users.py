@@ -195,6 +195,55 @@ async def test_email_must_be_unique_across_tenants(db_session):
         )
 
 
+async def _save_user(repository, tenant_id: str, email: str, password: str) -> User:
+    from backend.core.security.jwt import hash_password
+
+    user = User.create(tenant_id, email, "Admin", hash_password(password), roles=["tenant_admin"])
+    user.activate()
+    await repository.save(user)
+    return user
+
+
+@pytest.mark.asyncio
+async def test_login_works_when_older_data_has_one_email_in_two_tenants(db_session):
+    from backend.core.exceptions.base import UnauthorizedException
+    from backend.domains.users.infrastructure.persistence.user_repository_impl import (
+        SQLAlchemyUserRepository,
+    )
+
+    repository = SQLAlchemyUserRepository(db_session)
+    # Saved directly: tenant creation used to allow this before emails were checked across tenants.
+    await _save_user(repository, "tenant-old", "shared@moh.gov", "old-password")
+    await _save_user(repository, "tenant-new", "shared@moh.gov", "new-password")
+
+    auth = AuthService(repository)
+    # The password picks the account; the tenant box can stay at "default".
+    tokens = await auth.login(email="shared@moh.gov", password="new-password", tenant_id="default")
+    assert tokens["tenant_id"] == "tenant-new"
+
+    with pytest.raises(UnauthorizedException, match="Invalid credentials"):
+        await auth.login(email="shared@moh.gov", password="wrong", tenant_id="default")
+
+
+@pytest.mark.asyncio
+async def test_same_email_and_password_in_two_tenants_needs_the_tenant(db_session):
+    from backend.core.exceptions.base import UnauthorizedException
+    from backend.domains.users.infrastructure.persistence.user_repository_impl import (
+        SQLAlchemyUserRepository,
+    )
+
+    repository = SQLAlchemyUserRepository(db_session)
+    await _save_user(repository, "tenant-a", "twice@moh.gov", "same-password")
+    await _save_user(repository, "tenant-b", "twice@moh.gov", "same-password")
+
+    auth = AuthService(repository)
+    with pytest.raises(UnauthorizedException, match="more than one tenant"):
+        await auth.login(email="twice@moh.gov", password="same-password", tenant_id="default")
+
+    tokens = await auth.login(email="twice@moh.gov", password="same-password", tenant_id="tenant-b")
+    assert tokens["tenant_id"] == "tenant-b"
+
+
 @pytest.mark.asyncio
 async def test_administrator_can_deactivate_user_in_another_tenant(db_session):
     from backend.domains.users.infrastructure.persistence.user_repository_impl import (

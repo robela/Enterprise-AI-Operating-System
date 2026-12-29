@@ -10,13 +10,7 @@ class AuthService:
         self._users = user_repository
 
     async def login(self, email: str, password: str, tenant_id: str) -> dict:
-        del tenant_id
-        user = await self._users.get_by_email_any_tenant(email)
-        if not user:
-            raise UnauthorizedException("Invalid credentials")
-
-        if not verify_password(password, user.hashed_password):
-            raise UnauthorizedException("Invalid credentials")
+        user = await self._find_account(email, password, tenant_id)
 
         if user.status not in (UserStatus.ACTIVE,):
             raise UnauthorizedException("Account is not active")
@@ -50,6 +44,28 @@ class AuthService:
         # Re-issue access token (look up user for fresh claims)
         access_token = create_access_token(subject=user_id)
         return {"access_token": access_token, "token_type": "bearer"}
+
+    async def _find_account(self, email: str, password: str, tenant_id: str):
+        """The account this email and password sign in to.
+
+        The tenant box is not needed: emails are unique, so the account's own tenant is
+        used. Older data can still hold one email in several tenants; then the password
+        decides, and the tenant typed in decides if the password fits more than one.
+        """
+        matches = [
+            user
+            for user in await self._users.list_by_email(email)
+            if verify_password(password, user.hashed_password)
+        ]
+        if len(matches) > 1:
+            matches = [user for user in matches if user.tenant_id == (tenant_id or "").strip()]
+            if len(matches) != 1:
+                raise UnauthorizedException(
+                    "This email is used in more than one tenant. Enter your tenant ID in the Tenant box."
+                )
+        if not matches:
+            raise UnauthorizedException("Invalid credentials")
+        return matches[0]
 
     @staticmethod
     def _roles_to_scopes(roles: list[str]) -> list[str]:
